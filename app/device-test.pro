@@ -1,0 +1,6 @@
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class app.fastmtgplaytest.** { *; }
+-keep class androidx.tracing.** { *; }
+-keep class androidx.concurrent.** { *; }
+-keep class com.google.common.util.concurrent.** { *; }
