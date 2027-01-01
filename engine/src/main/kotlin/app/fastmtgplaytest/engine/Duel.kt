@@ -6,6 +6,8 @@ import forge.game.player.RegisteredPlayer
 import forge.gamemodes.match.HostedMatch
 import forge.gui.FThreads
 import forge.interfaces.IGameController
+import forge.localinstance.properties.ForgePreferences.FPref
+import forge.model.FModel
 import forge.player.GamePlayerUtil
 
 /** Who sits on the other side. */
@@ -45,7 +47,7 @@ class Duel private constructor(val table: Table, private val match: HostedMatch)
             val table = Table().also { it.againstClaude = opponent is Opponent.Claude }.also(onTable)
             val you = seat(yours).setPlayer(GamePlayerUtil.getGuiPlayer())
             val other = seat(theirs).setPlayer(when (opponent) {
-                is Opponent.Claude -> ClaudeLobbyPlayer("Claude", Mind(opponent.brain, table))
+                is Opponent.Claude -> ClaudeLobbyPlayer("Claude", Mind("Claude", opponent.brain, table))
                 Opponent.ForgeAi -> GamePlayerUtil.createAiPlayer("Forge AI", 0, 0, null, "Default")
             })
             Engine.onCrash = table::crashed
@@ -53,6 +55,9 @@ class Duel private constructor(val table: Table, private val match: HostedMatch)
             Edt.andWait {
                 match.startMatch(GameType.Constructed, if (commander) setOf(GameType.Commander) else emptySet(), listOf(you, other), you, table)
             }
+            table.game = match.game
+            // The pauses follow the same setting as Forge's own, which the tests switch off.
+            match.game.subscribeToEvents(Narrator(table, both = false) { table.tempo ?: if (FModel.getPreferences().getPrefBoolean(FPref.YIELD_SKIP_RESOLVE_DELAY)) 0.0 else 1.0 })
             return Duel(table, match)
         }
     }

@@ -26,6 +26,8 @@ import forge.util.ITriggerEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The user's side of the table: turns Forge's callbacks into [state] and the user's taps into Forge input. */
@@ -34,20 +36,54 @@ class Table : AbstractGuiGame(), Voice {
     val state: StateFlow<TableUi> = ui
 
     private var me: PlayerView? = null
+    internal val viewer get() = me
+    /** The game itself; only it knows about a spell that is still being paid for. */
+    @Volatile internal var game: forge.game.Game? = null
     private val dirty = AtomicBoolean()
     @Volatile override var closed = false; private set
     internal var againstClaude = false
 
     override fun thinking(on: Boolean) = ui.update { it.copy(thinking = on) }
     override fun say(text: String) = ui.update { it.copy(chat = text) }
+    override fun planned(name: String, plan: PlanUi) = ui.update { it.copy(plans = it.plans + (name to plan)) }
     override fun failed(problem: String) = pick(problem, listOf(Ask.Option("Try again"), Ask.Option("Let Forge's AI decide this one")), 1, 1).first() == 0
 
     /** Shows a game between two computer players, from the side of [player]. */
     internal fun watch(game: forge.game.GameView, player: PlayerView) = Edt.later {
-        setGameView(null); setGameView(game); me = player
+        setGameView(null); setGameView(game); me = player; held = false
         ui.value = TableUi(game = ui.value.game + 1)
         draw()
     }
+
+    // --- moments ---
+
+    /** For tests: every moment, and how fast they pass. */
+    @Volatile internal var onMoment: ((Moment) -> Unit)? = null
+    @Volatile internal var tempo: Double? = null
+    @Volatile private var held = false
+    @Volatile private var showing: CountDownLatch? = null
+
+    /** Keeps the table as it is on the screen until [release], so damage can be shown before its results. */
+    internal fun hold() { held = true }
+    internal fun release() { held = false; refresh() }
+
+    /** Shows [moment], if any, and returns when it has passed or the user has seen enough. */
+    internal fun present(moment: Moment?, millis: Long, tempo: Double) {
+        moment?.let { onMoment?.invoke(it) }
+        val time = (millis * tempo).toLong()
+        if (time <= 0 || Edt.isCurrent) return
+        val done = CountDownLatch(1)
+        showing = done
+        if (closed) return
+        if (moment != null) ui.update { it.copy(moment = moment) }
+        try { done.await(time, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {} finally {
+            showing = null
+            if (moment != null) ui.update { it.copy(moment = null) }
+        }
+    }
+
+    /** Goes on without waiting for the current moment to pass. */
+    fun skipMoment() { showing?.countDown() }
 
     // --- the user's actions ---
 
@@ -80,6 +116,7 @@ class Table : AbstractGuiGame(), Voice {
     }
 
     private fun draw() {
+        if (held) return // [release] draws
         val game = gameView ?: return
         val me = me ?: return
         // The game thread may change a list while it is read here; the next change redraws anyway.
@@ -94,11 +131,12 @@ class Table : AbstractGuiGame(), Voice {
                 ))
                 val you = snapshot.player(me)
                 val opponent = game.players.firstOrNull { it != me }?.let(snapshot::player)
-                val stack = snapshot.stack()
+                val stack = snapshot.stack(); val links = snapshot.links()
+                val casting = casting(me)?.let(snapshot::card)
                 val log = game.gameLog.allEntries.toList().filter { it.type !in quietLog }.takeLast(150).map { it.message }
                 ui.update {
-                    it.copy(you = you, opponent = opponent, stack = stack, log = log, turn = game.turn,
-                        yourTurn = game.playerTurn == me, phase = game.phase?.nameForUi.orEmpty())
+                    it.copy(you = you, opponent = opponent, stack = stack, links = links, casting = casting, log = log, turn = game.turn,
+                        yourTurn = game.playerTurn == me, phase = game.phase?.nameForUi.orEmpty(), step = Step.of(game.phase))
                 }
                 return
             } catch (e: ConcurrentModificationException) {
@@ -106,6 +144,12 @@ class Table : AbstractGuiGame(), Voice {
             }
         }
         refresh()
+    }
+
+    private fun casting(me: PlayerView): CardView? {
+        val stack = game?.stack ?: return null
+        val waiting = stack.map { it.sourceCard.id }.toSet()
+        return game?.stackZone?.cards?.toList().orEmpty().lastOrNull { it.controller?.view == me && it.id !in waiting && !stack.isResolving(it) }?.view
     }
 
     private fun Iterable<forge.trackable.TrackableObject>.ids() = map { it.id }.toSet()
@@ -155,12 +199,13 @@ class Table : AbstractGuiGame(), Voice {
     internal fun crashed(details: String) = ui.update { it.copy(thinking = false, crash = details, result = it.result ?: "The rules engine crashed") }
 
     /** Answers every open and future question with its default, so the game's threads can end. */
-    internal fun close() { closed = true; ui.value.ask?.abandon() }
+    internal fun close() { closed = true; skipMoment(); ui.value.ask?.abandon() }
 
     // --- questions ---
 
     private fun <T> ask(question: Ask, answer: java.util.concurrent.CompletableFuture<T>): T? {
         if (closed) return null
+        held = false // whoever is asked needs to see the current state
         ui.update { it.copy(ask = question) }
         refresh()
         if (closed) question.abandon()

@@ -26,6 +26,8 @@ data class Decision(val choices: List<Int>, val plan: String = "", val say: Stri
 
 /** Whoever makes the opponent's decisions. May block; throws [BrainException] if it can't answer. */
 fun interface Brain {
+    /** Advice on the deck, written before the first decision. Empty if there is none. */
+    val strategy: String get() = ""
     fun decide(question: Question): Decision
 }
 

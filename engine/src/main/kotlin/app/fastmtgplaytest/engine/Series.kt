@@ -1,6 +1,5 @@
 package app.fastmtgplaytest.engine
 
-import com.google.common.eventbus.Subscribe
 import forge.ai.LobbyPlayerAi
 import forge.ai.PlayerControllerAi
 import forge.game.Game
@@ -8,10 +7,6 @@ import forge.game.GameEndReason
 import forge.game.GameRules
 import forge.game.GameType
 import forge.game.Match
-import forge.game.event.GameEventAttackersDeclared
-import forge.game.event.GameEventLandPlayed
-import forge.game.event.GameEventSpellAbilityCast
-import forge.game.event.GameEventSpellResolved
 import forge.game.player.GameLossReason
 import forge.game.player.Player
 import forge.game.player.RegisteredPlayer
@@ -68,7 +63,7 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
     /** The current game as seen from the first side, only kept up to date while [watching]. */
     val table = Table()
     @Volatile var watching = false
-    /** Milliseconds to wait after each play while [watching], so a person can follow. */
+    /** About how many milliseconds to wait after each play while [watching], so a person can follow. */
     @Volatile var pause = 900L
 
     private val costs = DoubleArray(2)
@@ -87,6 +82,7 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
         stopped = true
         ui.update { it.copy(ended = why) }
         answer?.complete(false)
+        table.skipMoment()
         game?.setGameOver(GameEndReason.Draw)
     }
 
@@ -111,7 +107,7 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
         val players = sides.mapIndexed { i, side ->
             val deck = side.deck.toForge(side.deckName, commander)
             val seat = if (commander) RegisteredPlayer.forCommander(deck) else RegisteredPlayer(deck)
-            seat.setPlayer(if (side.brain != null) ClaudeLobbyPlayer(names[i], Mind(side.brain, voice), first) else ForgeSeat(names[i], first))
+            seat.setPlayer(if (side.brain != null) ClaudeLobbyPlayer(names[i], Mind(names[i], side.brain, voice), first) else ForgeSeat(names[i], first))
         }
         val rules = GameRules(GameType.Constructed).apply {
             if (commander) setAppliedVariants(setOf(GameType.Commander))
@@ -121,7 +117,7 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
         val match = Match(rules, players, names.joinToString(" vs "))
         val game = match.createGame()
         this.game = game
-        game.subscribeToEvents(Pacer())
+        game.subscribeToEvents(Narrator(table, both = true) { if (watching && !stopped) pause / 900.0 else 0.0 })
         table.watch(game.view, game.players[0].view)
         ui.update { it.copy(turn = 0, life = game.players.map(Player::getLife), seconds = 0) }
 
@@ -166,16 +162,6 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
 
     private val waits = sides.any { it.brain != null } // for Claude's answers, so time says nothing
 
-    /** Slows the game down while somebody watches. Forge calls this on the game's own thread. */
-    @Suppress("unused", "UNUSED_PARAMETER")
-    inner class Pacer {
-        private fun show() { if (watching && !stopped) { table.refresh(); try { Thread.sleep(pause) } catch (_: InterruptedException) {} } }
-        @Subscribe fun land(e: GameEventLandPlayed) = show()
-        @Subscribe fun cast(e: GameEventSpellAbilityCast) = show()
-        @Subscribe fun resolved(e: GameEventSpellResolved) = show()
-        @Subscribe fun attack(e: GameEventAttackersDeclared) = show()
-    }
-
     private val voice = object : Voice {
         override val closed get() = stopped
         override fun ready(): Boolean {
@@ -184,6 +170,7 @@ class Series(val sides: List<Side>, private val commander: Boolean, games: Int, 
         }
         override fun thinking(on: Boolean) { ui.update { it.copy(thinking = on) }; table.update { it.copy(thinking = on) } }
         override fun say(text: String) = table.update { it.copy(chat = text) }
+        override fun planned(name: String, plan: PlanUi) = table.planned(name, plan)
         /** Letting Forge's AI take over here would spoil the comparison, so it's retry or stop. */
         override fun failed(problem: String): Boolean {
             val reply = CompletableFuture<Boolean>()

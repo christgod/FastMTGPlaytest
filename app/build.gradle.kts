@@ -19,8 +19,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Raise both for every version you hand out. A new versionCode also unpacks the card data again.
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 7
+        versionName = "0.5.0"
         // Plain HTTP only for the device test, which talks to a stand-in for Claude on the phone itself.
         manifestPlaceholders["cleartext"] = providers.gradleProperty("deviceTest").isPresent
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

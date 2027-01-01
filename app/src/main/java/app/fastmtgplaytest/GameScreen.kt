@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,13 +34,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.fastmtgplaytest.engine.*
 
-private val Highlight = Color(0xFFFFE066)
-private val Chosen = Color(0xFFFF8A3D)
-private val Fighting = Color(0xFFFF5A4D)
-private val Playable = Color(0xFF7FD1A8)
+internal val Highlight = Color(0xFFFFE066)
+internal val Chosen = Color(0xFFFF8A3D)
+internal val Fighting = Color(0xFFFF5A4D)
+private val Gold = Color(0xFFE2BE5A)
+/** The opponent's turn. */
+internal val Theirs = Color(0xFFF0A078)
+internal val Playable = Color(0xFF7FD1A8)
 
 /** Background and text colour of a card. */
-private fun paint(card: CardUi): Pair<Color, Color> = when {
+internal fun paint(card: CardUi): Pair<Color, Color> = when {
     card.hidden -> Color(0xFF4A3B2E) to Color.White
     card.land -> Color(0xFF8B7355) to Color.White
     card.colors.length > 1 -> Color(0xFFD9B84A) to Color.Black
@@ -63,6 +67,7 @@ fun GameScreen(table: Table, onLeave: () -> Unit, watching: (@Composable () -> U
     val s by table.state.collectAsStateWithLifecycle()
     var shown by remember { mutableStateOf<CardUi?>(null) }
     var zone by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var planOf by remember { mutableStateOf<String?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var dismissed by remember(table) { mutableStateOf(false) }
@@ -71,35 +76,50 @@ fun GameScreen(table: Table, onLeave: () -> Unit, watching: (@Composable () -> U
     val you = s.you; val opponent = s.opponent
     if (you == null || opponent == null) return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     val look: (CardUi) -> Unit = { shown = it }
+    fun onPlan(p: PlayerUi): (() -> Unit)? = if (p.name in s.plans) { { planOf = p.name } } else null
 
     val glider = remember(table) { Glider() }
     remember(s) { glider.update(s) }
     CompositionLocalProvider(LocalGlider provides glider) { Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            PlayerBar(opponent, "opponent", table) { zone = false to it }
+            key(s.game) { PlayerBar(opponent, "opponent", table, onPlan(opponent)) { zone = false to it } }
+            CommandZone(opponent, table, look)
             Field(opponent, Modifier.weight(1f), landsFirst = true, table, look)
-            Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 10.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (s.turn == 0) "Before the game" else "Turn ${s.turn}, ${if (watching != null) (if (s.yourTurn) you.name else opponent.name) else if (s.yourTurn) "yours" else opponent.name + "’s"} · ${s.phase}", Modifier.weight(1f), fontSize = 13.sp, color = if (s.yourTurn) Accent else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (s.cost > 0) Text("≈ $%.2f".format(s.cost), fontSize = 12.sp, color = Muted)
-                TextButton({ showLog = true }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(36.dp)) { Text("Log", fontSize = 13.sp) }
-                if (watching == null) TextButton({ leaving = true }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(36.dp)) { Text("Leave", fontSize = 13.sp) }
+            val active = if (s.yourTurn) Accent else Theirs
+            Column(Modifier.fillMaxWidth().background(Panel).padding(start = 10.dp, end = 10.dp, bottom = 5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // The arrow points at the player whose turn it is.
+                    if (s.turn > 0) Text(if (s.yourTurn) "▼" else "▲", Modifier.padding(end = 8.dp), fontSize = 18.sp, color = active)
+                    Text(if (s.turn == 0) "Before the game" else "Turn ${s.turn} · ${if (s.yourTurn && watching == null) "yours" else (if (s.yourTurn) you.name else opponent.name) + "’s"}", Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (s.turn == 0) Muted else active, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (s.cost > 0) Text("≈ $%.2f".format(s.cost), fontSize = 12.sp, color = Muted)
+                    TextButton({ showLog = true }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(34.dp)) { Text("Log", fontSize = 13.sp) }
+                    if (watching == null) TextButton({ leaving = true }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(34.dp)) { Text("Leave", fontSize = 13.sp) }
+                }
+                if (s.turn > 0) TurnSteps(s.step, active)
             }
-            s.stack.forEach { item -> StackRow(item, if (item.yours) (if (watching != null) you.name else "You") else if (watching != null) opponent.name else "Opponent", table, look) }
+            s.stack.forEach { item -> StackRow(item, s, if (item.yours) (if (watching != null) you.name else "You") else if (watching != null) opponent.name else "Opponent", table, look) }
+            // Between the two fields, so the lands that pay for it and its targets can still be tapped.
+            s.casting?.let { c -> BigCard(c, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp).then(glider.spot(listOf(c.id))).width(300.dp).border(2.dp, Highlight, RoundedCornerShape(8.dp)).clickable { look(c) }, lines = 5) }
             Field(you, Modifier.weight(1f), landsFirst = false, table, look)
-            PlayerBar(you, "you", table) { zone = true to it }
-            // Cards to choose or play that lie outside hand and battlefield come first in the hand row.
-            val elsewhere = listOf(you, opponent).flatMap { p -> (p.graveyard + p.exile).filter { it.selectable || it.chosen } } + you.command + you.castable.filter { c -> you.command.none { it.id == c.id } }
+            CommandZone(you, table, look)
+            key(s.game) { PlayerBar(you, "you", table, onPlan(you)) { zone = true to it } }
+            // Cards to choose or play that lie outside hand and battlefield come first in the hand row. The command zone has its own place.
+            val elsewhere = listOf(you, opponent).flatMap { p -> (p.graveyard + p.exile).filter { it.selectable || it.chosen } } + you.castable.filter { c -> you.command.none { it.id == c.id } }
             FlowRow(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 elsewhere.distinctBy { it.id }.forEach { c ->
-                    val from = when { you.command.any { it.id == c.id } -> "Command zone"; (you.graveyard + opponent.graveyard).any { it.id == c.id } -> "Graveyard"; (you.exile + opponent.exile).any { it.id == c.id } -> "Exile"; else -> "Library" }
+                    val from = when { (you.graveyard + opponent.graveyard).any { it.id == c.id } -> "Graveyard"; (you.exile + opponent.exile).any { it.id == c.id } -> "Exile"; else -> "Library" }
                     TextCard(c, { table.tapCard(c.id) }, { look(c) }, glider.spot(listOf(c.id)), from = from)
                 }
                 you.hand.groupBy { it.copy(id = 0) }.values.forEach { same -> val c = same.first(); TextCard(c, { table.tapCard(c.id) }, { look(c) }, glider.spot(same.map { it.id }), count = same.size) }
             }
             if (watching != null) watching() else PromptBar(s, table)
         }
+        LinkLines(s, glider)
         GlidingCards(glider)
+        Strikes(s, glider)
+        TurnBanner(s, watching != null)
+        PlayedCard(s, table::skipMoment)
         s.ask?.let { AskPanel(it, look, Modifier.align(Alignment.BottomCenter)) }
         val result = s.result
         if (result != null && !dismissed) Card(Modifier.align(Alignment.Center).padding(32.dp), border = BorderStroke(1.dp, Accent)) {
@@ -116,6 +136,7 @@ fun GameScreen(table: Table, onLeave: () -> Unit, watching: (@Composable () -> U
     } }
 
     zone?.let { (mine, name) -> ZoneDialog(name, if (mine) you else opponent, table, look) { zone = null } }
+    planOf?.let { name -> s.plans[name]?.let { PlanDialog(name, it) { planOf = null } } }
     if (showLog) LogDialog(s.log) { showLog = false }
     if (leaving) AlertDialog({ leaving = false }, title = { Text("Leave this game?") }, text = { Text("The game ends and can't be continued.") },
         confirmButton = { TextButton(onLeave) { Text("Leave", color = Warning) } }, dismissButton = { TextButton({ leaving = false }) { Text("Keep playing") } })
@@ -123,15 +144,17 @@ fun GameScreen(table: Table, onLeave: () -> Unit, watching: (@Composable () -> U
 }
 
 @Composable
-private fun PlayerBar(p: PlayerUi, side: String, table: Table, onZone: (String) -> Unit) {
+private fun PlayerBar(p: PlayerUi, side: String, table: Table, onPlan: (() -> Unit)?, onZone: (String) -> Unit) {
     val border = when { p.chosen -> Chosen; p.selectable -> Highlight; else -> Color.Transparent }
     val glider = LocalGlider.current!!
     val halfCard = with(LocalDensity.current) { androidx.compose.ui.geometry.Offset(48.dp.toPx(), 25.dp.toPx()) }
     Row(Modifier.fillMaxWidth().padding(2.dp).border(2.dp, border, RoundedCornerShape(8.dp)).clickable(enabled = p.selectable) { table.tapPlayer(p.id) }.padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("${p.life}", glider.pile("$side.life", halfCard), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (p.life <= 5) Warning else Color.White)
-        Column(Modifier.weight(1f)) {
-            Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        LifeChange(p.life)
+        // As a target, the whole bar stands for the player.
+        Column(Modifier.weight(1f).then(if (onPlan == null || p.selectable) Modifier else Modifier.clickable(onClick = onPlan).padding(vertical = 6.dp))) {
+            Text(if (onPlan == null) p.name else "${p.name} · plan", fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (onPlan == null) Color.Unspecified else Accent)
             val extra = listOf(p.counters, if (p.mana.isEmpty()) "" else "mana ${p.mana}", if (p.commanderDamage.isEmpty()) "" else "commander damage ${p.commanderDamage}").filter { it.isNotEmpty() }
             if (extra.isNotEmpty()) Text(extra.joinToString(" · "), fontSize = 11.sp, color = Warning, maxLines = 2)
         }
@@ -142,21 +165,41 @@ private fun PlayerBar(p: PlayerUi, side: String, table: Table, onZone: (String) 
     }
 }
 
+/** Behind a player's lands, and unlike any card on the battlefield. Takes no room while it is empty. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CommandZone(p: PlayerUi, table: Table, look: (CardUi) -> Unit) {
+    if (p.command.isEmpty()) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp).background(Color(0xFF2B2140), RoundedCornerShape(8.dp)).border(1.dp, Gold.copy(alpha = .5f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("♛ Command", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        p.command.forEach { c ->
+            val (back, ink) = paint(c); val shape = RoundedCornerShape(50)
+            val border = when { c.chosen -> Chosen; c.selectable -> Highlight; c.playable -> Playable; else -> Gold }
+            Row(LocalGlider.current!!.spot(listOf(c.id)).weight(1f, fill = false).clip(shape).background(back).border(if (c.chosen || c.selectable || c.playable) 3.dp else 1.dp, border, shape)
+                .combinedClickable(onLongClick = { look(c) }) { table.tapCard(c.id) }.heightIn(min = 32.dp).padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(c.name, Modifier.weight(1f, fill = false), color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.cost.replace("{", "").replace("}", ""), color = ink.copy(alpha = .85f), fontSize = 11.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
 /** The battlefield of one player: creatures near the middle of the table, lands at the edge. */
 @Composable
 private fun Field(p: PlayerUi, modifier: Modifier, landsFirst: Boolean, table: Table, look: (CardUi) -> Unit) {
-    val command = if (landsFirst) p.command else emptyList() // your own command zone is in the hand row
     val creatures = p.battlefield.filter { it.creature }; val lands = p.battlefield.filter { it.land && !it.creature }
-    val others = p.battlefield.filter { !it.creature && !it.land } + command
+    val others = p.battlefield.filter { !it.creature && !it.land }
     val rows = listOf(lands, others, creatures).let { if (landsFirst) it else it.reversed() }.filter { it.isNotEmpty() }
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp),
+    // A full table starts at the middle, where the creatures are.
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = landsFirst).padding(horizontal = 6.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp, if (landsFirst) Alignment.Bottom else Alignment.Top)) {
         for (row in rows) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Cards that look the same are drawn once, with a count.
             val attached = p.battlefield.map { it.note }.toSet()
             row.groupBy { c -> if (c.creature && !c.token || c.commander || "on ${c.name}" in attached) c else c.copy(id = 0) }.values.forEach { same ->
                 val c = same.first()
-                TextCard(c, { table.tapCard(c.id) }, { look(c) }, LocalGlider.current!!.spot(same.map { it.id }), count = same.size, from = if (c in command) "Command zone" else null, small = c.land)
+                TextCard(c, { table.tapCard(c.id) }, { look(c) }, LocalGlider.current!!.spot(same.map { it.id }), count = same.size, small = c.land)
             }
         }
     }
@@ -183,8 +226,11 @@ internal fun TextCard(c: CardUi, onTap: (() -> Unit)?, onLook: () -> Unit, modif
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StackRow(item: StackUi, who: String, table: Table, look: (CardUi) -> Unit) {
-    Row(LocalGlider.current!!.spot(listOfNotNull(item.card?.id)).fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp).background(Color(0xFF3A2F55), RoundedCornerShape(6.dp))
+private fun StackRow(item: StackUi, s: TableUi, who: String, table: Table, look: (CardUi) -> Unit) {
+    // An ability's source stays on the battlefield; only a spell itself lies here.
+    val spell = item.card?.id?.takeIf { id -> listOfNotNull(s.you, s.opponent).none { p -> p.battlefield.any { it.id == id } } }
+    val glider = LocalGlider.current!!
+    Row(glider.spot(listOfNotNull(spell)).then(glider.stackSpot(item.id)).fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp).background(Color(0xFF3A2F55), RoundedCornerShape(6.dp))
         .border(2.dp, if (item.selectable) Highlight else Color.Transparent, RoundedCornerShape(6.dp))
         .combinedClickable(onLongClick = { item.card?.let(look) }) { table.tapStack(item.id) }.padding(8.dp)) {
         Text("$who: ", fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -370,6 +416,30 @@ private fun ZoneDialog(name: String, p: PlayerUi, table: Table, look: (CardUi) -
             cards.forEach { c -> TextCard(c, { if (c.selectable || c.playable) { table.tapCard(c.id); onClose() } else look(c) }, { look(c) }) }
         }
     })
+}
+
+@Composable
+private fun PlanDialog(name: String, plan: PlanUi, onClose: () -> Unit) {
+    var notes by remember { mutableStateOf(false) }
+    AlertDialog(onClose, title = { Text("$name’s plan") }, confirmButton = { TextButton(onClose) { Text("Close") } }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("For this deck", color = Accent, fontWeight = FontWeight.Bold)
+            Text(plan.strategy.ifEmpty { "No plan was made before this game." }, fontSize = 14.sp)
+            Text("Right now", color = Accent, fontWeight = FontWeight.Bold)
+            if (notes) Text(plan.notes.ifEmpty { "No notes." }, fontSize = 14.sp)
+            else OutlinedButton({ notes = true }) { Text("Show notes (may reveal its hand)") }
+        }
+    })
+}
+
+/** The turn from left to right, with the current step filled in the colour of the player whose turn it is. */
+@Composable
+private fun TurnSteps(now: Step?, active: Color) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    for (step in Step.entries) {
+        val here = step == now; val past = now != null && step < now
+        Text(step.label, Modifier.weight(1f).background(if (here) active else if (past) active.copy(alpha = .3f) else Color.White.copy(alpha = .07f), RoundedCornerShape(4.dp)).padding(vertical = 2.dp),
+            fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, textAlign = TextAlign.Center, fontWeight = if (here) FontWeight.Bold else FontWeight.Normal, color = if (here) Color.Black else Color.White.copy(alpha = .75f))
+    }
 }
 
 @Composable

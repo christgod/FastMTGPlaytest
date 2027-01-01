@@ -28,16 +28,33 @@ enum class ClaudeModel(val id: String, val label: String, val input: Double, val
 
 enum class Effort { LOW, MEDIUM, HIGH }
 
-/** Asks the Claude API with the user's own key. [onCost] gets the estimated dollars spent so far. */
+/**
+ * Asks the Claude API with the user's own key. [onCost] gets the estimated dollars spent so far.
+ * With a [planner], that model studies the deck once, before the first decision, and its advice goes with every
+ * decision. A [strategy] written earlier is used as it is.
+ */
 class ClaudeBrain(apiKey: String, private val model: ClaudeModel, private val effort: Effort, baseUrl: String? = null,
-    private val onCost: (Double) -> Unit = {}) : Brain {
+    private val planner: ClaudeModel? = null, strategy: String = "", private val onCost: (Double) -> Unit = {}) : Brain {
     private val client = AnthropicOkHttpClient.builder().apiKey(apiKey).timeout(Duration.ofMinutes(4)).apply { if (baseUrl != null) baseUrl(baseUrl) }.build()
     private var cost = 0.0
+    @Volatile override var strategy = strategy; private set
 
     override fun decide(question: Question): Decision {
+        if (strategy.isEmpty() && planner != null) strategy = study(question.deck, planner)
+        val request = request(question)
+        return send(model, request, ::parse)
+    }
+
+    private fun study(deck: String, planner: ClaudeModel) = send(planner, MessageCreateParams.builder()
+        .model(planner.id).maxTokens(16_000).system(STUDY)
+        .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.MEDIUM).build())
+        .addUserMessage("THE DECK (count, name, cost | type | rules text):\n$deck").also { allowFallback(it, planner) }.build()) { text(it).trim().take(4000).ifEmpty { null } }
+
+    /** Sends a request, once more if [read] can't make sense of the answer. */
+    private fun <T : Any> send(model: ClaudeModel, request: MessageCreateParams, read: (BetaMessage) -> T?): T {
         repeat(2) {
             val message = try {
-                client.beta().messages().create(request(question))
+                client.beta().messages().create(request)
             } catch (e: UnauthorizedException) {
                 throw BrainException("Claude rejected the API key. Check it in the settings.", e)
             } catch (e: PermissionDeniedException) {
@@ -51,10 +68,10 @@ class ClaudeBrain(apiKey: String, private val model: ClaudeModel, private val ef
             } catch (e: AnthropicException) {
                 throw BrainException("Claude's answer could not be read.", e)
             }
-            count(message)
+            count(message, model)
             when (message.stopReason().orElse(null)) {
                 BetaStopReason.REFUSAL -> throw BrainException("Claude declined to answer this one.")
-                BetaStopReason.END_TURN -> parse(message)?.let { return it }
+                BetaStopReason.END_TURN -> read(message)?.let { return it }
                 else -> {} // cut off, or didn't match the format: once more
             }
         }
@@ -67,18 +84,25 @@ class ClaudeBrain(apiKey: String, private val model: ClaudeModel, private val ef
             .model(model.id).maxTokens(16_000)
             .systemOfBetaTextBlockParams(listOf(
                 BetaTextBlockParam.builder().text(RULES).build(),
-                BetaTextBlockParam.builder().text("YOUR DECK (count, name, cost | type | rules text):\n${q.deck}").cacheControl(cache).build(),
+                BetaTextBlockParam.builder().text("YOUR DECK (count, name, cost | type | rules text):\n${q.deck}" +
+                    if (strategy.isEmpty()) "" else "\n\nHOW TO PLAY THIS DECK (advice from a coach who studied the list, but can't see the game):\n$strategy").cacheControl(cache).build(),
             ))
             .outputConfig(BetaOutputConfig.builder()
                 .effort(BetaOutputConfig.Effort.of(effort.name.lowercase()))
                 .format(BetaJsonOutputFormat.builder().schema(SCHEMA).build()).build())
             .addUserMessage(prompt(q))
-        // If a safety filter wrongly stops a move, another Claude model answers instead. Haiku has no such option.
-        if (model != ClaudeModel.HAIKU) builder.fallbacksDefault().addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
+        allowFallback(builder, model)
         return builder.build()
     }
 
-    private fun count(message: BetaMessage) {
+    /** If a safety filter wrongly stops a move, another Claude model answers instead. Haiku has no such option. */
+    private fun allowFallback(builder: MessageCreateParams.Builder, model: ClaudeModel) {
+        if (model != ClaudeModel.HAIKU) builder.fallbacksDefault().addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
+    }
+
+    private fun text(message: BetaMessage) = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("")
+
+    private fun count(message: BetaMessage, model: ClaudeModel) {
         val u = message.usage()
         cost += (u.inputTokens() * model.input + u.cacheReadInputTokens().orElse(0) * model.cached +
             u.cacheCreationInputTokens().orElse(0) * model.input * 1.25 + u.outputTokens() * model.output) / 1e6
@@ -86,8 +110,7 @@ class ClaudeBrain(apiKey: String, private val model: ClaudeModel, private val ef
     }
 
     private fun parse(message: BetaMessage): Decision? = runCatching {
-        val text = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("")
-        val json = JsonParser.parseString(text).asJsonObject
+        val json = JsonParser.parseString(text(message)).asJsonObject
         Decision(json["choices"].asJsonArray.map { it.asInt }, json["plan"].asString.take(1000), tidy(json["say"].asString).take(300))
     }.getOrNull()
 
@@ -133,6 +156,19 @@ class ClaudeBrain(apiKey: String, private val model: ClaudeModel, private val ef
             .putAdditionalProperty("required", JsonValue.from(listOf("choices", "plan", "say")))
             .putAdditionalProperty("additionalProperties", JsonValue.from(false))
             .build()
+
+        private val STUDY = """
+            You coach a player of Magic: The Gathering. The player will play the deck below in a two-player game against an opponent whose deck nobody knows yet. If the deck has a commander, it is a Commander game: 40 life each, one opponent, no politics.
+
+            The player is a smaller, quicker AI model. It knows the rules texts, sees the whole board and decides one step at a time, but has little time to think and tends to overlook how the cards work together and to pass too readily. Study the list and write the advice that helps it most in every decision:
+            - How this deck really wins a two-player game, and the two or three most important card combinations for it.
+            - What to do early, in the middle and late; which hands to keep.
+            - When to cast the commander, if there is one, and how to profit from it.
+            - Which cards to hold, and for exactly what; which to use at once. Which cards are weak against a single opponent.
+            - The likeliest mistakes with this deck.
+
+            Be concrete and name cards. Only claim what the rules texts in the list support. Plain text in short lines, at most 350 words, nothing but the advice.
+        """.trimIndent()
 
         private val RULES = """
             You are playing a two-player game of Magic: The Gathering against a person who is playtesting a deck. Play your own deck as well as you can, to win, like a strong and fair opponent.

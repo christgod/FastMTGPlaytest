@@ -443,6 +443,10 @@ private fun SettingsScreen(settings: Settings) {
         Choice(listOf(Effort.LOW to "Short", Effort.MEDIUM to "Medium", Effort.HIGH to "Long"), settings.effort, settings::chooseEffort)
         Text("Longer thinking plays better, but costs more and makes you wait.", color = Muted, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Plan before the game"); Text("Opus studies Claude’s deck once before you play against it. Costs extra and delays the start. Tap Claude’s name in the game to read the plan.", color = Muted, fontSize = 14.sp) }
+            Switch(settings.planFirst, settings::choosePlanFirst)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text("Pass automatically"); Text("Skips the moments when you have nothing to play.", color = Muted, fontSize = 14.sp) }
             Switch(settings.autoPass, settings::chooseAutoPass)
         }

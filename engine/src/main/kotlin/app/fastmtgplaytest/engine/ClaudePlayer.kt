@@ -59,6 +59,8 @@ internal interface Voice {
     fun ready() = !closed
     fun thinking(on: Boolean)
     fun say(text: String)
+    /** What the player called [name] has in mind. */
+    fun planned(name: String, plan: PlanUi)
     /** Claude couldn't be reached. Blocks for the user's choice: true to try again, false to let Forge's AI decide this one. */
     fun failed(problem: String): Boolean
     /** Forge's AI decided because Claude's answers weren't possible. */
@@ -66,7 +68,7 @@ internal interface Voice {
 }
 
 /** What Claude remembers during one game, and how it reaches the brain. */
-internal class Mind(private val brain: Brain, private val voice: Voice) {
+internal class Mind(private val name: String, private val brain: Brain, private val voice: Voice) {
     var plan = ""
     var logSeen = 0
 
@@ -80,6 +82,7 @@ internal class Mind(private val brain: Brain, private val voice: Voice) {
                     answer = brain.decide(question.copy(text = "${question.text}\n\nYour previous answer ${answer.choices} was not possible. $problem"))
                 }
                 plan = answer.plan
+                voice.planned(name, PlanUi(brain.strategy, plan))
                 if (answer.say.isNotBlank()) voice.say(answer.say)
                 return answer.takeIf { question.problem(it.choices) == null } ?: null.also { voice.steppedIn() }
             } catch (e: BrainException) {

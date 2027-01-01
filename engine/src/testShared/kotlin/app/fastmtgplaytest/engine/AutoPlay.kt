@@ -91,6 +91,10 @@ class AutoUser(private val duel: Duel, private val seconds: Int, private val see
                 is Ask.Text -> { asks++; ask.reply(if (ask.numeric) "1" else ask.start); wait(s); continue }
                 null -> {}
             }
+            // An illegal block, such as one creature against menace: take it back instead of confirming it again.
+            val attacker = picks.lastOrNull()?.title?.let { Regex("\\((\\d+)\\) cannot be blocked with").find(it) }?.groupValues?.get(1)?.toInt()
+            val illegal = s.links.filter { it.kind == LinkKind.BLOCK && it.to == attacker }
+            if (illegal.isNotEmpty()) { table.tapCard(attacker!!); illegal.forEach { table.tapCard(it.from) }; table.ok(); wait(s); Thread.sleep(20); continue }
             val key = "${s.prompt}${s.turn}${s.phase}${s.you?.hand?.size}${s.you?.battlefield?.count { it.tapped }}${s.stack.size}"
             same = if (key == last) same + 1 else 0
             last = key

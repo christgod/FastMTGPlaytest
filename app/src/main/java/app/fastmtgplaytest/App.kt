@@ -80,7 +80,7 @@ class App private constructor(private val context: Context) {
                 val a = parse(yours).toForge(yours.name, commander); val b = parse(theirs).toForge(theirs.name, commander)
                 duel?.close()
                 lateinit var table: Table
-                val opponent = if (claude) Opponent.Claude(ClaudeBrain(settings.apiKey, settings.model, settings.effort) { cost -> table.showCost(cost) }) else Opponent.ForgeAi
+                val opponent = if (claude) Opponent.Claude(ClaudeBrain(settings.apiKey, settings.model, settings.effort, planner = ClaudeModel.OPUS.takeIf { settings.planFirst }) { cost -> table.showCost(cost) }) else Opponent.ForgeAi
                 duel = withContext(Dispatchers.Default) { Duel.start(a, b, commander, opponent) { table = it } }
             } catch (e: Exception) {
                 android.util.Log.e("Playtest", "game failed to start", e)
@@ -124,11 +124,15 @@ class Settings(context: Context) {
     var model by mutableStateOf(runCatching { ClaudeModel.valueOf(prefs.getString("model", "")!!) }.getOrDefault(ClaudeModel.OPUS)); private set
     var effort by mutableStateOf(runCatching { Effort.valueOf(prefs.getString("effort", "")!!) }.getOrDefault(Effort.LOW)); private set
     var autoPass by mutableStateOf(prefs.getBoolean("autoPass", true)); private set
+    /** Whether Opus studies Claude's deck before a game. */
+    var planFirst by mutableStateOf(prefs.getBoolean("planFirst", true)); private set
     var hasKey by mutableStateOf(prefs.contains("key")); private set
 
     fun chooseModel(value: ClaudeModel) { model = value; prefs.edit { putString("model", value.name) } }
     fun chooseEffort(value: Effort) { effort = value; prefs.edit { putString("effort", value.name) } }
     fun chooseAutoPass(on: Boolean) { autoPass = on; prefs.edit { putBoolean("autoPass", on) }; if (Engine.ready) Engine.setAutoPass(on) }
+
+    fun choosePlanFirst(on: Boolean) { planFirst = on; prefs.edit { putBoolean("planFirst", on) } }
 
     /** The last choices on the start screen. */
     fun remember(name: String, value: String) = prefs.edit { putString("last.$name", value) }

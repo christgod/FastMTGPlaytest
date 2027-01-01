@@ -43,13 +43,16 @@ class GameTest : Games() {
 
 class ClaudeGameTest : Games() {
     @Test fun fullGamesAgainstClaude() {
+        val questions = mutableListOf<Question>()
         for (seed in 1..2) {
             val claude = FakeClaude(seed)
             play(TestDecks.BLUE, TestDecks.RED, false, Opponent.Claude(claude), seed)
             println("${claude.questions.size} questions"); claude.questions.groupBy { it.text.take(28) }.forEach { println("  ${it.value.size} ${it.key}") }
-            assertTrue(claude.questions.any { it.text.startsWith("Declare attackers") })
-            assertTrue(claude.questions.any { "target" in it.text && it.options.any { o -> o.startsWith("the opponent") } })
+            questions += claude.questions
         }
+        // In a single game Claude may never have a creature that can attack.
+        assertTrue(questions.any { it.text.startsWith("Declare attackers") })
+        assertTrue(questions.any { "target" in it.text && it.options.any { o -> o.startsWith("the opponent") } })
     }
 }
 

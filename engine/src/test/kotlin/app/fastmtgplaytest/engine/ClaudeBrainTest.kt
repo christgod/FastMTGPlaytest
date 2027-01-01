@@ -51,6 +51,19 @@ class ClaudeBrainTest {
         assertNull(requests.single().first["fallbacks"])
     }
 
+    @Test fun studiesTheDeckOnce() {
+        answers += message("Burn them."); repeat(2) { answers += message("""{"choices":[0],"plan":"","say":""}""") }
+        val brain = ClaudeBrain("test-key", ClaudeModel.HAIKU, Effort.MEDIUM, "http://127.0.0.1:${server.address.port}", planner = ClaudeModel.OPUS) { cost = it }
+        repeat(2) { brain.decide(question) }
+        assertEquals("Burn them.", brain.strategy)
+        val bodies = requests.map { it.first }
+        assertEquals(listOf("claude-opus-5-6", "claude-haiku-5-5", "claude-haiku-5-5"), bodies.map { it["model"].asString })
+        assertTrue("4 Shock" in bodies[0]["messages"].toString())
+        assertNull(bodies[0]["output_config"].asJsonObject["format"])
+        for (b in bodies.drop(1)) assertTrue(b["system"].asJsonArray[1].asJsonObject["text"].asString.let { "4 Shock" in it && it.endsWith("Burn them.") })
+        assertEquals((1000 * 4 + 10000 * .2 + 100 * 20 + 2 * (1000 * .1 + 10000 * .01 + 100 * .5)) / 1e6, cost, 1e-9)
+    }
+
     @Test fun retriesUnreadableAnswersOnce() {
         answers += message("""{"choices":[1""", "max_tokens"); answers += message("""{"choices":[1],"plan":"","say":""}""")
         assertEquals(listOf(1), brain().decide(question).choices)
